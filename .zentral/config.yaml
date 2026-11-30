@@ -1,0 +1,22 @@
+systemPrompt: >-
+  Walker is a Rust GTK4 desktop application. Follow existing Rust and GTK conventions.
+  Build and test with the locked Cargo dependency graph; do not assume a graphical
+  session is available in command workflows.
+includeAgentsMd: false
+rules:
+  - title: Keep dependency changes locked
+    rule: Update Cargo.lock whenever Cargo.toml dependencies change, and keep workflow commands offline.
+environment:
+  image:
+    source: repository
+    dockerfilePath: Dockerfile
+    context: .
+    target: builder
+  requiredTools:
+    - cargo
+    - rustc
+    - pkg-config
+    - protoc
+commands:
+  build: cargo build --locked --offline
+  test: cargo test --locked --offline

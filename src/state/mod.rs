@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{OnceLock, RwLock};
 
 use crate::data::get_provider_state;
@@ -37,6 +37,9 @@ pub struct AppState {
     parameter_max_height: Option<i32>,
     parameter_max_width: Option<i32>,
     last_query_by_provider: HashMap<String, String>,
+    query_history: VecDeque<String>,
+    history_cursor: Option<usize>,
+    history_draft: String,
     placeholder: String,
     initial_placeholder: String,
     available_themes: HashSet<String>,
@@ -203,6 +206,58 @@ pub fn set_last_query(provider: String, val: String) {
         .unwrap()
         .last_query_by_provider
         .insert(provider, val);
+}
+
+/// Records a finished query, newest last. An older identical entry moves to
+/// the end, and the oldest entries drop once `max` is exceeded.
+pub fn push_query_history(query: &str, max: usize) {
+    let query = query.trim();
+    let mut state = STATE.get().unwrap().write().unwrap();
+
+    state.history_cursor = None;
+    state.history_draft.clear();
+
+    if max == 0 || query.is_empty() {
+        return;
+    }
+
+    state.query_history.retain(|q| q != query);
+    state.query_history.push_back(query.to_string());
+
+    while state.query_history.len() > max {
+        state.query_history.pop_front();
+    }
+}
+
+/// Steps through the history. `older` moves towards older queries; moving
+/// newer than the newest entry restores the text that was being typed.
+/// Returns the text to show, or `None` if there's nothing to move to.
+pub fn step_query_history(current: &str, older: bool) -> Option<String> {
+    let mut state = STATE.get().unwrap().write().unwrap();
+    let len = state.query_history.len();
+
+    if len == 0 {
+        return None;
+    }
+
+    let next = match (state.history_cursor, older) {
+        (None, true) => {
+            state.history_draft = current.to_string();
+            Some(len - 1)
+        }
+        (None, false) => return None,
+        (Some(0), true) => return None,
+        (Some(i), true) => Some(i - 1),
+        (Some(i), false) if i + 1 < len => Some(i + 1),
+        (Some(_), false) => None,
+    };
+
+    state.history_cursor = next;
+
+    Some(match next {
+        Some(i) => state.query_history[i].clone(),
+        None => std::mem::take(&mut state.history_draft),
+    })
 }
 
 pub fn set_is_service(val: bool) {

@@ -3,7 +3,7 @@ use crate::{
     config::get_config,
     data::{activate, input_changed, set_state},
     keybinds::{
-        ACTION_CLOSE, ACTION_QUICK_ACTIVATE, ACTION_RESUME_LAST_QUERY, ACTION_SELECT_DOWN,
+        ACTION_CLOSE, ACTION_HISTORY_NEXT, ACTION_HISTORY_PREVIOUS, ACTION_QUICK_ACTIVATE, ACTION_RESUME_LAST_QUERY, ACTION_SELECT_DOWN,
         ACTION_SELECT_LEFT, ACTION_SELECT_NEXT, ACTION_SELECT_PAGE_DOWN, ACTION_SELECT_PAGE_UP,
         ACTION_SELECT_PREVIOUS, ACTION_SELECT_RIGHT, ACTION_SELECT_UP, ACTION_SHOW_ACTIONS,
         ACTION_TOGGLE_EXACT, Action, AfterAction, format_bind_symbols, get_bind,
@@ -33,7 +33,7 @@ use crate::{
         set_no_search, set_param_close, set_parameter_height, set_parameter_max_height,
         set_parameter_max_width, set_parameter_min_height, set_parameter_min_width,
         set_parameter_width, set_password_mode, set_placeholder, set_provider, set_query,
-        set_theme,
+        set_theme, push_query_history, step_query_history,
     },
     theme::{Theme, setup_layer_shell, with_themes},
 };
@@ -713,6 +713,8 @@ fn setup_keyboard_handling(ui: &WindowData) {
                         ACTION_SELECT_DOWN if is_grid => select_down(),
                         ACTION_TOGGLE_EXACT => toggle_exact(),
                         ACTION_RESUME_LAST_QUERY => resume_last_query(),
+                        ACTION_HISTORY_PREVIOUS => walk_query_history(true),
+                        ACTION_HISTORY_NEXT => walk_query_history(false),
                         ACTION_SELECT_PAGE_DOWN => select_page_down(),
                         ACTION_SELECT_PAGE_UP => select_page_up(),
                         ACTION_SHOW_ACTIONS => show_actions_menu(get_selected_query_response()),
@@ -980,6 +982,7 @@ pub fn quit(app: &Application, cancelled: bool) {
     with_window(|w| {
         if let Some(input) = &w.input {
             if !is_dmenu() {
+                push_query_history(input.text().as_str(), get_config().query_history_size);
                 set_last_query(provider, input.text().to_string());
             }
 
@@ -1142,6 +1145,14 @@ fn quick_activate(app: &Application, i: u32) {
 pub fn resume_last_query() {
     if !get_last_query(&get_provider()).is_empty() {
         set_input_text(&get_last_query(&get_provider()));
+    }
+}
+
+pub fn walk_query_history(older: bool) {
+    let current = with_window(|w| w.input.as_ref().map(|i| i.text().to_string()));
+
+    if let Some(text) = step_query_history(&current.unwrap_or_default(), older) {
+        set_input_text(&text);
     }
 }
 

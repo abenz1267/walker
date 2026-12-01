@@ -29,6 +29,7 @@ pub struct Walker {
     pub keybind_symbols: bool,
     pub selection_wrap: bool,
     pub resume_last_query: bool,
+    pub query_history_size: usize,
     pub global_argument_delimiter: String,
     pub theme: String,
     pub exact_search_prefix: String,
@@ -56,6 +57,8 @@ struct PartialWalker {
     pub debug: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_last_query: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query_history_size: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub emergencies: Option<Vec<EmergencyEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -165,6 +168,10 @@ struct PartialKeybinds {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_last_query: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_previous: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_next: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub quick_activate: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_down: Option<Vec<String>>,
@@ -248,6 +255,9 @@ impl Walker {
         }
         if let Some(v) = partial.resume_last_query {
             self.resume_last_query = v;
+        }
+        if let Some(v) = partial.query_history_size {
+            self.query_history_size = v;
         }
         if let Some(v) = partial.emergencies {
             self.emergencies = Some(v);
@@ -448,6 +458,12 @@ impl Keybinds {
         if let Some(v) = partial.resume_last_query {
             self.resume_last_query = v;
         }
+        if let Some(v) = partial.history_previous {
+            self.history_previous = v;
+        }
+        if let Some(v) = partial.history_next {
+            self.history_next = v;
+        }
         if let Some(v) = partial.quick_activate {
             self.quick_activate = Some(v);
         }
@@ -540,6 +556,8 @@ pub struct Keybinds {
     pub toggle_exact: Vec<String>,
     pub show_actions: Vec<String>,
     pub resume_last_query: Vec<String>,
+    pub history_previous: Vec<String>,
+    pub history_next: Vec<String>,
     pub quick_activate: Option<Vec<String>>,
     pub page_down: Vec<String>,
     pub page_up: Vec<String>,

@@ -15,6 +15,8 @@ pub const ACTION_SELECT_NEXT: &str = "%NEXT%";
 pub const ACTION_SELECT_PREVIOUS: &str = "%PREVIOUS%";
 pub const ACTION_TOGGLE_EXACT: &str = "%TOGGLE_EXACT%";
 pub const ACTION_RESUME_LAST_QUERY: &str = "%RESUME_LAST_QUERY%";
+pub const ACTION_HISTORY_PREVIOUS: &str = "%HISTORY_PREVIOUS%";
+pub const ACTION_HISTORY_NEXT: &str = "%HISTORY_NEXT%";
 pub const ACTION_QUICK_ACTIVATE: &str = "%QUICK_ACTIVATE%";
 pub const ACTION_SELECT_PAGE_DOWN: &str = "%PAGE_DOWN%";
 pub const ACTION_SELECT_PAGE_UP: &str = "%PAGE_UP%";
@@ -312,6 +314,36 @@ pub fn setup_binds() {
                 bind: Some(b.clone()),
                 default: None,
                 label: Some("resume last query".to_string()),
+                after: Some(AfterAction::Nothing),
+            },
+            "",
+        )
+        .unwrap();
+    });
+
+    config.keybinds.history_previous.iter().for_each(|b| {
+        parse_bind(
+            &Action {
+                action: ACTION_HISTORY_PREVIOUS.to_string(),
+                unset: None,
+                bind: Some(b.clone()),
+                default: None,
+                label: Some("previous query".to_string()),
+                after: Some(AfterAction::Nothing),
+            },
+            "",
+        )
+        .unwrap();
+    });
+
+    config.keybinds.history_next.iter().for_each(|b| {
+        parse_bind(
+            &Action {
+                action: ACTION_HISTORY_NEXT.to_string(),
+                unset: None,
+                bind: Some(b.clone()),
+                default: None,
+                label: Some("next query".to_string()),
                 after: Some(AfterAction::Nothing),
             },
             "",

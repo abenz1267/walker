@@ -1,13 +1,14 @@
 use crate::{
     GLOBAL_DMENU_SENDER, QueryResponseObject,
     config::get_config,
-    data::{activate, input_changed, set_state},
+    data::{activate, input_changed, search_before_arguments, search_providers, set_state},
     keybinds::{
         ACTION_CLOSE, ACTION_QUICK_ACTIVATE, ACTION_RESUME_LAST_QUERY, ACTION_SELECT_DOWN,
         ACTION_SELECT_LEFT, ACTION_SELECT_NEXT, ACTION_SELECT_PAGE_DOWN, ACTION_SELECT_PAGE_UP,
         ACTION_SELECT_PREVIOUS, ACTION_SELECT_RIGHT, ACTION_SELECT_UP, ACTION_SHOW_ACTIONS,
-        ACTION_TOGGLE_EXACT, Action, AfterAction, format_bind_symbols, get_bind,
-        get_fallback_action, get_provider_bind, get_provider_global_bind, get_show_actions_action,
+        ACTION_SHOW_HISTORY, ACTION_TOGGLE_EXACT, Action, AfterAction, format_bind_symbols,
+        get_bind, get_fallback_action, get_history_bind, get_provider_bind, get_provider_global_bind,
+        get_show_actions_action,
     },
     protos::generated_proto::query::{
         QueryResponse,
@@ -18,22 +19,24 @@ use crate::{
     send_message,
     state::{
         get_action_menu_item, get_action_menu_prefix, get_action_menu_query, get_current_prefix,
-        get_error, get_global_provider_actions, get_initial_height, get_initial_max_height,
-        get_initial_max_width, get_initial_min_height, get_initial_min_width,
-        get_initial_placeholder, get_initial_width, get_last_query, get_placeholder,
-        get_prefix_provider, get_provider, get_query, get_theme, is_actions_menu, is_auto_launched,
-        is_connected, is_dmenu, is_dmenu_exit_after, is_dmenu_keep_open, is_emergency, is_grid,
-        is_no_hints, is_select_single, is_service, set_action_menu_item, set_action_menu_prefix,
+        HistoryMode, get_error, get_global_provider_actions, get_history_providers,
+        get_initial_height, get_initial_max_height, get_initial_max_width, get_initial_min_height,
+        get_initial_min_width, get_initial_placeholder, get_initial_width, get_last_query,
+        get_placeholder, get_prefix_provider, get_provider, get_query, get_theme, is_actions_menu,
+        is_auto_launched, is_connected, is_dmenu, is_dmenu_exit_after, is_dmenu_keep_open,
+        is_emergency, is_grid, is_history, is_input_only, is_no_hints, is_password_mode,
+        is_select_single, is_service, set_action_menu_item, set_action_menu_prefix,
         set_action_menu_query, set_async_after, set_current_prefix, set_current_set,
         set_dmenu_current, set_dmenu_exit_after, set_dmenu_keep_open, set_error, set_hide_qa,
-        set_index, set_initial_height, set_initial_max_height, set_initial_max_width,
-        set_initial_min_height, set_initial_min_width, set_initial_placeholder, set_initial_width,
-        set_input_only, set_is_actions_menu, set_is_auto_launched, set_is_dmenu, set_is_grid,
+        set_history_mode, set_index,
+        set_initial_height, set_initial_max_height, set_initial_max_width, set_initial_min_height,
+        set_initial_min_width, set_initial_placeholder, set_initial_width, set_input_only,
+        set_is_actions_menu, set_is_auto_launched, set_is_dmenu, set_is_grid,
         set_is_stay_open_explicit_provider, set_is_visible, set_last_query, set_no_hints,
         set_no_search, set_param_close, set_parameter_height, set_parameter_max_height,
         set_parameter_max_width, set_parameter_min_height, set_parameter_min_width,
         set_parameter_width, set_password_mode, set_placeholder, set_provider, set_query,
-        set_theme,
+        set_theme, take_history_mode,
     },
     theme::{Theme, setup_layer_shell, with_themes},
 };
@@ -137,6 +140,19 @@ pub enum ListContainer {
 }
 
 impl ListContainer {
+    fn min_columns(&self) -> u32 {
+        match self {
+            ListContainer::Grid(grid) => grid.min_columns(),
+            ListContainer::List(_) => 1,
+        }
+    }
+
+    fn set_columns(&self, min: u32, max: u32) {
+        self.set_min_columns(1);
+        self.set_max_columns(max);
+        self.set_min_columns(min);
+    }
+
     pub fn max_columns(&self) -> u32 {
         match self {
             ListContainer::Grid(grid) => grid.max_columns(),
@@ -293,6 +309,10 @@ pub fn setup_theme_window(app: &Application, val: &Theme) -> Result<WindowData, 
 
             let q = get_query();
 
+            if is_history() {
+                return q.is_empty() || item.dmenu_score() > 0;
+            }
+
             if (is_actions_menu() || is_dmenu() || is_emergency()) && !q.is_empty() {
                 let f = 18 * q.len();
 
@@ -402,7 +422,7 @@ fn setup_window_behavior(ui: &WindowData, app: &Application) {
     ui.selection.set_autoselect(true);
 
     ui.selection.connect_items_changed(move |_, _, _, _| {
-        if is_dmenu() || is_emergency() || is_actions_menu() {
+        if is_dmenu() || is_emergency() || is_actions_menu() || is_history() {
             handle_changed_items();
         }
     });
@@ -424,7 +444,10 @@ fn setup_window_behavior(ui: &WindowData, app: &Application) {
 
     let app_copy = app.clone();
 
-    ui.list.connect_activate(move |_, _| {
+    ui.list.connect_activate(move |_, position| {
+        if is_history() {
+            with_window(|w| w.selection.set_selected(position));
+        }
         activate_default(&app_copy);
     });
 
@@ -447,6 +470,13 @@ fn setup_window_behavior(ui: &WindowData, app: &Application) {
 }
 
 fn activate_default(app: &Application) {
+    if is_history() {
+        if let Some(item) = get_selected_item() {
+            select_history_item(&item);
+        }
+        return;
+    }
+
     with_window(|w| {
         let query = w.input.as_ref().map(Entry::text).unwrap_or_default();
 
@@ -493,7 +523,7 @@ fn setup_input_handling(input: &Entry) -> gdk::glib::SignalHandlerId {
             &cfg.global_argument_delimiter
         };
 
-        if !text.contains(delimiter) {
+        if is_history() || !text.contains(delimiter) {
             input_changed(&text);
         }
     })
@@ -540,6 +570,12 @@ fn handle_emergency(selected: &Item) -> Option<AfterAction> {
 }
 
 fn handle_provider(query: &str, k: gdk::Key, m: gdk::ModifierType) -> Option<AfterAction> {
+    if is_history() {
+        let selected = get_selected_item();
+        let action = get_history_bind(k, m, selected.is_some())?;
+        return handle_history_action(&action.action, selected.as_ref());
+    }
+
     let mut keybind_action: Option<Action> = None;
 
     let mut provider = if !get_provider().is_empty() {
@@ -661,7 +697,7 @@ fn setup_keyboard_handling(ui: &WindowData) {
         let m = m & !ModifierType::LOCK_MASK;
 
         let handled = with_window(|w| {
-            if !is_connected() && !is_dmenu() {
+            if !is_connected() && !is_dmenu() && !is_history() {
                 if let Some(action) = get_bind(k, m, is_grid())
                     && action.action == ACTION_CLOSE
                 {
@@ -676,7 +712,7 @@ fn setup_keyboard_handling(ui: &WindowData) {
 
             let mut after: Option<AfterAction> = None;
 
-            if k == gdk::Key::Return {
+            if k == gdk::Key::Return && !is_history() {
                 if let Some(item) = get_selected_item() {
                     if is_emergency() {
                         after = handle_emergency(&item);
@@ -688,6 +724,14 @@ fn setup_keyboard_handling(ui: &WindowData) {
                 } else if is_dmenu() {
                     after = handle_dmenu_print(w);
                 }
+            }
+
+            if is_history()
+                && let Some(action) = get_bind(k, m, false)
+                && matches!(action.action.as_str(), ACTION_CLOSE | ACTION_SHOW_HISTORY)
+            {
+                exit_history();
+                return true;
             }
 
             let query = w.input.as_ref().map(Entry::text).unwrap_or_default();
@@ -711,11 +755,16 @@ fn setup_keyboard_handling(ui: &WindowData) {
                         ACTION_SELECT_RIGHT if is_grid => select_next(),
                         ACTION_SELECT_UP if is_grid => select_up(),
                         ACTION_SELECT_DOWN if is_grid => select_down(),
-                        ACTION_TOGGLE_EXACT => toggle_exact(),
-                        ACTION_RESUME_LAST_QUERY => resume_last_query(),
+                        ACTION_TOGGLE_EXACT if !is_history() => toggle_exact(),
+                        ACTION_RESUME_LAST_QUERY if !is_history() => resume_last_query(),
                         ACTION_SELECT_PAGE_DOWN => select_page_down(),
                         ACTION_SELECT_PAGE_UP => select_page_up(),
-                        ACTION_SHOW_ACTIONS => show_actions_menu(get_selected_query_response()),
+                        ACTION_SHOW_ACTIONS => {
+                            if !is_history() {
+                                show_actions_menu(get_selected_query_response());
+                            }
+                        }
+                        ACTION_SHOW_HISTORY => show_history(),
                         action if action.starts_with(ACTION_QUICK_ACTIVATE) => {
                             if let Some((_, after)) = action.split_once(":") {
                                 let i: u32 = after.parse().unwrap();
@@ -734,7 +783,7 @@ fn setup_keyboard_handling(ui: &WindowData) {
                 return true;
             }
 
-            false
+            is_history() && k == gdk::Key::Return
         });
 
         handled.into()
@@ -912,6 +961,7 @@ fn reset_provider_states() {
 }
 
 pub fn quit(app: &Application, cancelled: bool) {
+    discard_history();
     reset_provider_states();
 
     if GLOBAL_DMENU_SENDER.read().unwrap().is_some() {
@@ -994,6 +1044,7 @@ pub fn quit(app: &Application, cancelled: bool) {
         }
 
         w.item_keybinds.set_visible(true);
+        w.global_keybinds.set_visible(true);
         w.keybinds.set_visible(true);
 
         w.content_container.set_visible(true);
@@ -1304,6 +1355,17 @@ pub fn set_keybind_hint() {
         if let Some(item) = get_selected_item() {
             actions = item.actions;
             provider = item.provider;
+        } else if is_history() {
+            provider = "history".to_string();
+            actions = cfg
+                .providers
+                .actions
+                .get("history")
+                .into_iter()
+                .flatten()
+                .filter(|action| action.action == "clear")
+                .map(|action| action.action.clone())
+                .collect();
         } else {
             actions = Vec::new();
             provider = if !get_provider().is_empty() {
@@ -1364,7 +1426,8 @@ pub fn generate_hints(p: &std::boxed::Box<dyn Provider>, actions: &[String], k: 
         );
     }
 
-    let mut filtered: Vec<Action> = if cfg.actions_as_menu {
+    let actions_as_menu = cfg.actions_as_menu && !is_history();
+    let mut filtered: Vec<Action> = if actions_as_menu {
         hints
             .into_iter()
             .filter(|h| {
@@ -1388,7 +1451,7 @@ pub fn generate_hints(p: &std::boxed::Box<dyn Provider>, actions: &[String], k: 
             .collect()
     };
 
-    if cfg.actions_as_menu
+    if actions_as_menu
         && (len > 1
             || get_global_provider_actions().is_some()
                 && !get_global_provider_actions().unwrap().is_empty())
@@ -1452,6 +1515,11 @@ pub fn generate_hints(p: &std::boxed::Box<dyn Provider>, actions: &[String], k: 
 
             if let Some(b) = button {
                 b.connect_clicked(move |_| {
+                    if is_history() {
+                        handle_history_action(&h_clone.action, get_selected_item().as_ref());
+                        return;
+                    }
+
                     with_window(|w| {
                         let query = w.input.as_ref().map(Entry::text).unwrap_or_default();
 
@@ -1499,14 +1567,20 @@ pub fn generate_hints(p: &std::boxed::Box<dyn Provider>, actions: &[String], k: 
     });
 }
 
+fn replace_input_text(w: &WindowData, text: &str) {
+    if let Some(input) = &w.input {
+        let sid = w.sid.as_ref().unwrap();
+        input.block_signal(sid);
+        input.set_text(text);
+        input.unblock_signal(sid);
+        input.set_position(-1);
+    }
+}
+
 pub fn set_input_text(text: &str) {
     with_window(|w| {
+        replace_input_text(w, text);
         if let Some(input) = &w.input {
-            let sid = w.sid.as_ref().unwrap();
-            input.block_signal(sid);
-            input.set_text(text);
-            input.unblock_signal(sid);
-            input.set_position(-1);
             input.emit_by_name::<()>("changed", &[]);
         }
     })
@@ -1536,6 +1610,207 @@ pub fn select_page_down() {
         };
         selection.set_selected(next);
     });
+}
+
+fn history_actions() -> Vec<String> {
+    ["select", "delete", "clear"].map(str::to_string).to_vec()
+}
+
+pub fn show_history() {
+    if is_history() {
+        exit_history();
+        return;
+    }
+
+    if is_dmenu() || is_emergency() || is_password_mode() || is_input_only() || is_actions_menu() {
+        return;
+    }
+
+    let mut providers = search_providers(false);
+    let mut seen = std::collections::HashSet::new();
+    providers.retain(|provider| {
+        !crate::history::is_excluded_provider(provider) && seen.insert(provider.clone())
+    });
+    if providers.is_empty() {
+        return;
+    }
+
+    with_window(|w| {
+        let saved_query = w
+            .input
+            .as_ref()
+            .map(|input| input.text().to_string())
+            .unwrap_or_default();
+
+        let prefix = get_current_prefix();
+        let search_len = search_before_arguments(
+            &saved_query,
+            &prefix,
+            &get_selected_item()
+                .map(|item| item.provider)
+                .unwrap_or_else(|| providers.first().cloned().unwrap_or_default()),
+        )
+        .len();
+        set_history_mode(HistoryMode {
+            input: saved_query,
+            search_len,
+            prefix,
+            providers: providers.clone(),
+            min_columns: w.list.min_columns(),
+            max_columns: w.list.max_columns(),
+            is_grid: is_grid(),
+        });
+
+        w.list.set_columns(1, 1);
+        w.list.remove_css_class("grid");
+        set_is_grid(false);
+
+        if let Some(p) = &w.preview_container {
+            p.set_visible(false);
+        }
+        w.global_keybinds.set_visible(false);
+        crate::preview::clear_all_caches();
+
+        w.items.remove_all();
+
+        let entries = crate::history::get_entries_for_providers(&providers);
+        let show_provider_subtext = providers.len() > 1;
+
+        for (i, entry) in entries.into_iter().enumerate() {
+            let mut item = query_response::Item::new();
+            item.text = entry.query;
+            item.subtext = if show_provider_subtext {
+                entry.provider.clone()
+            } else {
+                String::new()
+            };
+            item.provider = "history".to_string();
+            item.identifier = entry.provider;
+            item.score = 1_000_000 - i as i32;
+            item.actions = history_actions();
+
+            let mut response = QueryResponse::new();
+            response.item = protobuf::MessageField::some(item);
+
+            w.items.append(&QueryResponseObject::new(response));
+        }
+
+        set_input_text("");
+        handle_changed_items();
+        set_keybind_hint();
+    });
+}
+
+fn reset_history() -> Option<HistoryMode> {
+    let mode = take_history_mode()?;
+    handle_grid_setting();
+    with_window(|w| {
+        w.items.remove_all();
+        w.list.set_columns(mode.min_columns, mode.max_columns);
+        if mode.is_grid {
+            w.list.add_css_class("grid");
+        } else {
+            w.list.remove_css_class("grid");
+        }
+        set_is_grid(mode.is_grid);
+        w.global_keybinds.set_visible(true);
+    });
+    check_error();
+    handle_changed_items();
+    set_keybind_hint();
+    Some(mode)
+}
+
+pub fn discard_history() {
+    if let Some(mode) = reset_history() {
+        with_window(|w| replace_input_text(w, &mode.input));
+        set_query(&mode.input[..mode.search_len]);
+    }
+}
+
+fn run_history_search(text: &str, search: &str) {
+    // The displayed input can include activation arguments. Issue the search once.
+    with_window(|w| replace_input_text(w, text));
+    disable_mouse();
+    set_query(search);
+    input_changed(search);
+}
+
+fn exit_history() {
+    if let Some(mode) = reset_history() {
+        run_history_search(&mode.input, &mode.input[..mode.search_len]);
+    }
+}
+
+fn select_history_item(item: &Item) {
+    if let Some(mode) = reset_history() {
+        let input = format!("{}{}", mode.prefix, item.text);
+        let search = search_before_arguments(&input, &mode.prefix, &item.identifier);
+        run_history_search(&input, search);
+    }
+}
+
+fn history_removal_succeeded(result: std::io::Result<bool>) -> bool {
+    match result {
+        Ok(changed) => {
+            check_error();
+            changed
+        }
+        Err(error) => {
+            with_window(|w| {
+                w.error.set_text(&format!("Could not update search history: {error}"));
+                w.error.set_visible(true);
+            });
+            false
+        }
+    }
+}
+
+fn handle_history_action(action_name: &str, selected: Option<&Item>) -> Option<AfterAction> {
+    match action_name {
+        "select" => {
+            if let Some(item) = selected {
+                select_history_item(item);
+            }
+            Some(AfterAction::Nothing)
+        }
+        "delete" => {
+            if let Some(item) = selected
+                && history_removal_succeeded(crate::history::delete_entry(
+                    &item.identifier,
+                    &item.text,
+                ))
+            {
+                with_window(|w| {
+                    let selected_idx = w.selection.selected();
+                    let Some(obj) = w.selection.selected_item() else {
+                        return;
+                    };
+                    let Some(position) = w.items.find(&obj) else {
+                        return;
+                    };
+
+                    w.items.remove(position);
+                    if let Some(last) = w.selection.n_items().checked_sub(1) {
+                        w.selection.set_selected(selected_idx.min(last));
+                    }
+                    handle_changed_items();
+                    set_keybind_hint();
+                });
+            }
+            Some(AfterAction::Nothing)
+        }
+        "clear" => {
+            let providers = get_history_providers();
+            if history_removal_succeeded(crate::history::clear_providers(&providers)) {
+                with_window(|w| w.items.remove_all());
+                handle_changed_items();
+                set_keybind_hint();
+            }
+            Some(AfterAction::Nothing)
+        }
+        _ => None,
+    }
 }
 
 pub fn show_actions_menu(response: Option<crate::protos::generated_proto::query::QueryResponse>) {
@@ -1636,7 +1911,7 @@ pub fn select_page_up() {
 }
 
 pub fn handle_grid_setting() {
-    if is_emergency() {
+    if is_emergency() || is_history() {
         return;
     }
 
@@ -1703,7 +1978,9 @@ pub fn handle_changed_items() {
         let s = &w.selection;
 
         if let Some(p) = &w.placeholder {
-            let provider = if !get_provider().is_empty() {
+            let provider = if is_history() {
+                "history".to_string()
+            } else if !get_provider().is_empty() {
                 get_provider()
             } else {
                 get_prefix_provider()

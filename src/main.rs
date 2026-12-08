@@ -430,7 +430,7 @@ fn handle_command_line(app: &Application, cmd: &ApplicationCommandLine) -> glib:
         if has_theme(theme) {
             set_theme(theme.to_string());
         } else {
-            cmd.print_literal("theme not found. using default theme.\n");
+            cmd.printerr_literal("theme not found. using default theme.\n");
             set_theme("default".to_string());
         }
     }

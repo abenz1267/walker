@@ -127,7 +127,7 @@ where
             .or_else(|| windows_map.get("default"))
             .map(f)
             .unwrap_or_else(|| {
-                println!("default theme not found");
+                eprintln!("default theme not found");
                 process::exit(130);
             })
     })

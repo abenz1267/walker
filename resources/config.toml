@@ -54,6 +54,7 @@ quick_activate = ["F1", "F2", "F3", "F4"]
 page_down = ["Page_Down"]
 page_up = ["Page_Up"]
 show_actions = ["alt j"]
+show_history = ["alt h"]
 
 [providers]
 default = [
@@ -65,6 +66,7 @@ default = [
 empty = ["desktopapplications"] # providers to be queried when query is empty
 ignore_preview = [] # providers that should not show previews
 max_results = 50 # global max results
+max_history = 50 # max search history entries per provider (0 disables recording)
 
 [providers.argument_delimiter] # define the argument delimiter per provider
 # runner = " "
@@ -124,6 +126,12 @@ fallback = [
 ]
 
 dmenu = [{ action = "select", default = true, bind = "Return" }]
+
+history = [
+  { action = "select", label = "search", default = true, bind = "Return", after = "Nothing" },
+  { action = "delete", label = "delete", bind = "ctrl d", after = "Nothing" },
+  { action = "clear", label = "clear", bind = "ctrl shift d", after = "Nothing" },
+]
 
 providerlist = [
   { action = "activate", default = true, bind = "Return", after = "ClearReload" },

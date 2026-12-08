@@ -68,7 +68,7 @@ use crate::state::{
 };
 use crate::theme::{setup_css, setup_css_provider, setup_themes};
 use crate::ui::window::{
-    check_error, handle_grid_setting, quit, set_input_text, set_keybind_hint, set_placeholder_text,
+    check_error, discard_history, handle_grid_setting, quit, set_input_text, set_keybind_hint, set_placeholder_text,
     setup_window, with_window,
 };
 
@@ -405,6 +405,7 @@ fn add_flags(app: &Application) {
 
 fn handle_command_line(app: &Application, cmd: &ApplicationCommandLine) -> glib::ExitCode {
     let options = cmd.options_dict();
+    discard_history();
 
     set_is_auto_launched(false);
     set_is_stay_open_explicit_provider(false);
@@ -895,6 +896,7 @@ fn listen_activation_socket(app_clone: Application) {
             match listener.accept() {
                 Ok((stream, _)) => {
                     drop(stream);
+                    discard_history();
                     set_parameter_width(None);
                     set_parameter_height(None);
                     set_parameter_min_width(None);

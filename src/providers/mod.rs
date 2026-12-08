@@ -21,8 +21,8 @@ use crate::{
         actionsmenu::ActionsMenu, archlinuxpkgs::ArchLinuxPkgs, aptpackages::AptPackages,
         bookmarks::Bookmarks, calc::Calc,
         clipboard::Clipboard, default_provider::DefaultProvider, dmenu::Dmenu,
-        dnfpackages::DnfPackages, emergency::Emergency, files::Files, providerlist::Providerlist,
-        symbols::Symbols, todo::Todo, unicode::Unicode,
+        dnfpackages::DnfPackages, emergency::Emergency, files::Files, history::History,
+        providerlist::Providerlist, symbols::Symbols, todo::Todo, unicode::Unicode,
     },
 };
 
@@ -37,6 +37,7 @@ pub mod dmenu;
 pub mod dnfpackages;
 pub mod emergency;
 pub mod files;
+pub mod history;
 pub mod providerlist;
 pub mod symbols;
 pub mod todo;
@@ -238,6 +239,7 @@ pub fn setup_providers(elephant: bool) {
     providers.insert("dmenu".to_string(), Box::new(Dmenu::new()));
     providers.insert("actionmenu".to_string(), Box::new(ActionsMenu::new()));
     providers.insert("emergency".to_string(), Box::new(Emergency::new()));
+    providers.insert("history".to_string(), Box::new(History::new()));
 
     let provider_list: Vec<String> = {
         let config = get_config();

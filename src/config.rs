@@ -307,10 +307,10 @@ impl Walker {
             self.additional_theme_location = Some(v);
         }
         if let Some(v) = partial.placeholders {
-            self.placeholders = Some(v);
+            self.placeholders.get_or_insert_default().extend(v);
         }
         if let Some(v) = partial.columns {
-            self.columns = Some(v);
+            self.columns.get_or_insert_default().extend(v);
         }
         if let Some(v) = partial.page_jump_items {
             self.page_jump_items = v;
@@ -364,7 +364,7 @@ impl Providers {
             }
         }
         if let Some(v) = partial.sets {
-            self.sets = v;
+            self.sets.extend(v);
         }
         if let Some(v) = partial.max_results {
             self.max_results = v;

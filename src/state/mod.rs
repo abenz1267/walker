@@ -11,6 +11,17 @@ use crate::ui::window::{
 
 static STATE: OnceLock<RwLock<AppState>> = OnceLock::new();
 
+#[derive(Debug, Clone)]
+pub struct HistoryMode {
+    pub input: String,
+    pub search_len: usize,
+    pub prefix: String,
+    pub providers: Vec<String>,
+    pub min_columns: u32,
+    pub max_columns: u32,
+    pub is_grid: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct AppState {
     global_provider_actions: Option<Vec<String>>,
@@ -56,6 +67,7 @@ pub struct AppState {
     action_menu_item: QueryResponse,
     action_menu_prefix: Option<String>,
     action_menu_query: String,
+    history: Option<HistoryMode>,
     is_emergency: bool,
     is_param_close: bool,
     is_auto_launched: bool,
@@ -378,6 +390,30 @@ pub fn get_action_menu_item() -> QueryResponse {
 
 pub fn set_action_menu_item(val: QueryResponse) {
     STATE.get().unwrap().write().unwrap().action_menu_item = val
+}
+
+pub fn is_history() -> bool {
+    STATE.get().unwrap().read().unwrap().history.is_some()
+}
+
+pub fn set_history_mode(mode: HistoryMode) {
+    STATE.get().unwrap().write().unwrap().history = Some(mode);
+}
+
+pub fn take_history_mode() -> Option<HistoryMode> {
+    STATE.get().unwrap().write().unwrap().history.take()
+}
+
+pub fn get_history_providers() -> Vec<String> {
+    STATE
+        .get()
+        .unwrap()
+        .read()
+        .unwrap()
+        .history
+        .as_ref()
+        .map(|mode| mode.providers.clone())
+        .unwrap_or_default()
 }
 
 pub fn is_emergency() -> bool {

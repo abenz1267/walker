@@ -235,7 +235,16 @@ F.e. `pub const GDK_KEY_semicolon: c_int = 59;` means that `ctrl semicolon` woul
 
 ## Config
 
-Configuration should be done in `~/.config/walker`.
+Place settings in `config.toml`, in `conf.d/*.toml` fragments, or both, under
+`$XDG_CONFIG_HOME/walker` (usually `~/.config/walker`). Walker starts with its
+built-in defaults, applies `config.toml` if present, then reads fragments in
+lexicographical filename order. For example, `conf.d/90-local.toml` can override
+settings from `conf.d/10-providers.toml`. `WALKER_*` environment variables take
+precedence over all files.
+
+Walker reads visible TOML files directly inside `conf.d/`, including symlinks
+to regular files. If a fragment is invalid, Walker reports its path and
+continues with the remaining files.
 
 Check out the [default config](https://raw.githubusercontent.com/abenz1267/walker/refs/heads/master/resources/config.toml).
 

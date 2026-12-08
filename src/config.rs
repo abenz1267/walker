@@ -129,6 +129,8 @@ struct PartialProviders {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_results: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_history: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub empty: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ignore_preview: Option<Vec<String>>,
@@ -167,6 +169,8 @@ struct PartialKeybinds {
     pub toggle_exact: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub show_actions: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_history: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_last_query: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -425,6 +429,9 @@ impl Providers {
         if let Some(v) = partial.max_results {
             self.max_results = v;
         }
+        if let Some(v) = partial.max_history {
+            self.max_history = v;
+        }
 
         if let Some(v) = partial.max_results_provider {
             v.iter().for_each(|(key, value)| {
@@ -500,6 +507,9 @@ impl Keybinds {
         }
         if let Some(v) = partial.show_actions {
             self.show_actions = v;
+        }
+        if let Some(v) = partial.show_history {
+            self.show_history = v;
         }
         if let Some(v) = partial.resume_last_query {
             self.resume_last_query = v;
@@ -595,6 +605,7 @@ pub struct Keybinds {
     pub down: Vec<String>,
     pub toggle_exact: Vec<String>,
     pub show_actions: Vec<String>,
+    pub show_history: Vec<String>,
     pub resume_last_query: Vec<String>,
     pub quick_activate: Option<Vec<String>>,
     pub page_down: Vec<String>,
@@ -607,6 +618,7 @@ pub struct Providers {
     pub empty: Vec<String>,
     pub ignore_preview: Vec<String>,
     pub max_results: i32,
+    pub max_history: usize,
     pub max_results_provider: HashMap<String, i32>,
     pub argument_delimiter: HashMap<String, String>,
     pub prefixes: Vec<Prefix>,
@@ -828,5 +840,46 @@ mod tests {
         assert!(errors[1].contains("conf.d/30-type.toml"));
         assert_eq!(config.theme, "first");
         assert!(config.debug);
+    }
+
+    #[test]
+    fn loads_and_merges_history_config_and_fragments() {
+        let dir = ConfigDir::new();
+        let defaults = dir.load();
+        assert_eq!(defaults.providers.max_history, 50);
+        assert_eq!(defaults.keybinds.show_history, vec!["alt h"]);
+        let history_actions = &defaults.providers.actions["history"];
+        assert!(history_actions.iter().any(|a| a.action == "select"));
+        assert!(history_actions.iter().any(|a| a.action == "delete"));
+        assert!(history_actions.iter().any(|a| a.action == "clear"));
+
+        dir.write(
+            "config.toml",
+            r#"
+            [providers]
+            max_history = 25
+
+            [keybinds]
+            show_history = ["ctrl alt h"]
+            "#,
+        );
+        dir.write(
+            "conf.d/10-history.toml",
+            r#"
+            [providers]
+            max_history = 100
+
+            [providers.actions]
+            history = [{ action = "clear", unset = true }]
+            "#,
+        );
+
+        let merged = dir.load();
+        assert_eq!(merged.providers.max_history, 100);
+        assert_eq!(merged.keybinds.show_history, vec!["ctrl alt h"]);
+        let merged_actions = &merged.providers.actions["history"];
+        assert!(merged_actions.iter().any(|a| a.action == "select"));
+        assert!(merged_actions.iter().any(|a| a.action == "delete"));
+        assert!(!merged_actions.iter().any(|a| a.action == "clear"));
     }
 }

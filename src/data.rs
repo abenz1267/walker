@@ -1,4 +1,5 @@
 use crate::config::get_config;
+use crate::history;
 use crate::keybinds::{Action, AfterAction};
 use crate::protos::generated_proto::activate::ActivateRequest;
 use crate::protos::generated_proto::providerstate::{ProviderStateRequest, ProviderStateResponse};
@@ -9,7 +10,8 @@ use crate::providers::PROVIDERS;
 use crate::state::{
     get_action_menu_query, get_async_after, get_current_prefix, get_current_set, get_error,
     get_prefix_provider, get_provider, is_actions_menu, is_connected, is_connecting, is_dmenu,
-    is_emergency, is_index, is_service, set_async_after, set_current_prefix, set_error,
+    is_emergency, is_history, is_index, is_password_mode, is_service, set_async_after,
+    set_current_prefix, set_error,
     set_global_provider_actions, set_global_provider_state, set_is_connected, set_is_connecting,
     set_is_emergency, set_is_visible, set_prefix_provider, set_provider, set_query,
 };
@@ -23,7 +25,6 @@ use gtk4::{glib, prelude::*};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher};
 use protobuf::{Message, MessageField};
-use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io::{BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -37,7 +38,9 @@ static MENUCONN: Mutex<Option<UnixStream>> = Mutex::new(None);
 static BLUETOOTHCONN: Mutex<Option<UnixStream>> = Mutex::new(None);
 
 pub fn input_changed(text: &str) {
-    set_current_prefix(String::new());
+    if !is_history() {
+        set_current_prefix(String::new());
+    }
 
     with_window(|w| {
         let is_empty = if text.is_empty() {
@@ -48,7 +51,7 @@ pub fn input_changed(text: &str) {
             false
         };
 
-        if is_dmenu() || is_emergency() || is_actions_menu() {
+        if is_dmenu() || is_emergency() || is_actions_menu() || is_history() {
             if is_empty {
                 set_query("");
 
@@ -87,8 +90,6 @@ fn sort_items_fuzzy(query: &str) {
             .filter_map(Result::ok)
             .collect();
 
-        list_store.remove_all();
-
         if query.is_empty() {
             items.sort_by(|a, b| {
                 let score_a = a.response().item.as_ref().map(|i| i.score);
@@ -96,52 +97,47 @@ fn sort_items_fuzzy(query: &str) {
                 score_b.cmp(&score_a)
             });
         } else {
-            let texts = items
-                .iter()
-                .map(QueryResponseObject::response)
-                .map(|response| response.item)
-                .filter_map(MessageField::into_option)
-                .map(|item| item.text);
-
-            let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
-            let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
-            let matches: Vec<(String, u32)> = pattern.match_list(texts, &mut matcher);
-            let score_map: HashMap<String, u32> = HashMap::from_iter(matches);
-
-            items.sort_by(|a, b| {
-                let ra = a.response();
-                let text_a = ra
-                    .item
-                    .as_ref()
-                    .map(|i| i.text.as_str())
-                    .unwrap_or_default();
-                let rb = b.response();
-                let text_b = rb
-                    .item
-                    .as_ref()
-                    .map(|i| i.text.as_str())
-                    .unwrap_or_default();
-
-                match (score_map.get(text_a), score_map.get(text_b)) {
-                    (Some(aa), Some(bb)) => {
-                        a.set_dmenu_score(*aa);
-                        b.set_dmenu_score(*bb);
-                        bb.cmp(aa)
-                    }
-                    (Some(aa), None) => {
-                        a.set_dmenu_score(*aa);
-                        Ordering::Less
-                    }
-                    (None, Some(bb)) => {
-                        b.set_dmenu_score(*bb);
-                        Ordering::Greater
-                    }
-                    (None, None) => text_a.cmp(text_b),
-                }
-            });
+            score_fuzzy_items(&mut items, query);
         }
 
-        list_store.extend_from_slice(&items);
+        list_store.splice(0, list_store.n_items(), &items);
+        if is_history() {
+            set_keybind_hint();
+        }
+    });
+}
+
+fn score_fuzzy_items(items: &mut [QueryResponseObject], query: &str) {
+    let texts = items
+        .iter()
+        .map(QueryResponseObject::response)
+        .map(|response| response.item)
+        .filter_map(MessageField::into_option)
+        .map(|item| item.text);
+
+    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+    let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+    let matches: Vec<(String, u32)> = pattern.match_list(texts, &mut matcher);
+    let score_map: HashMap<String, u32> = HashMap::from_iter(matches);
+
+    for item in items.iter() {
+        let response = item.response();
+        let score = response
+            .item
+            .as_ref()
+            .and_then(|item| score_map.get(&item.text))
+            .map_or(0, |score| (*score).max(1));
+        item.set_dmenu_score(score);
+    }
+
+    items.sort_by(|a, b| {
+        let score_a = a.dmenu_score();
+        let score_b = b.dmenu_score();
+        if score_a == 0 && score_b == 0 {
+            a.response().item.text.cmp(&b.response().item.text)
+        } else {
+            score_b.cmp(&score_a)
+        }
     });
 }
 
@@ -212,11 +208,15 @@ pub fn init_socket() -> Result<(), Box<dyn std::error::Error>> {
     start_listening();
 
     glib::idle_add_once(|| {
+        set_is_connected(true);
+        set_is_emergency(false);
+        if is_history() {
+            return;
+        }
+
         with_window(|w| {
             w.elephant_hint.set_visible(false);
             w.scroll.set_visible(true);
-
-            set_is_connected(true);
 
             if let Some(input) = &w.input {
                 input.emit_by_name::<()>("changed", &[]);
@@ -234,7 +234,6 @@ pub fn init_socket() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     set_is_connecting(false);
-    set_is_emergency(false);
 
     println!("connected.");
 
@@ -290,6 +289,10 @@ fn listen_bluetooth_loop() -> Result<(), Box<dyn std::error::Error>> {
                 resp.merge_from_bytes(&payload)?;
 
                 glib::idle_add_once(move || {
+                    if is_history() {
+                        return;
+                    }
+
                     with_window(|w| {
                         if let Some(p) = &w.placeholder {
                             match resp.value.as_str() {
@@ -340,6 +343,10 @@ fn listen_menus_loop() -> Result<(), Box<dyn std::error::Error>> {
                 resp.merge_from_bytes(&payload)?;
 
                 glib::idle_add_once(move || {
+                    if is_history() {
+                        return;
+                    }
+
                     set_global_provider_actions(None);
                     set_provider(resp.value);
 
@@ -372,6 +379,9 @@ fn listen_loop() -> Result<(), Box<dyn std::error::Error>> {
         match header[0] {
             255 => {
                 glib::idle_add_once(|| {
+                    if is_history() {
+                        return;
+                    }
                     check_error();
                     handle_changed_items();
                     set_keybind_hint();
@@ -392,38 +402,48 @@ fn listen_loop() -> Result<(), Box<dyn std::error::Error>> {
                 let mut resp = ProviderStateResponse::new();
                 resp.merge_from_bytes(&payload)?;
 
-                set_global_provider_state(resp);
+                glib::idle_add_once(move || {
+                    if !is_history() {
+                        set_global_provider_state(resp);
+                    }
+                });
             }
             2 => {
-                glib::idle_add_once(move || match get_async_after() {
-                    Some(AfterAction::AsyncReload) => {
-                        with_window(|w| {
-                            if is_actions_menu() {
-                                reset_actions_menu();
-
-                                set_input_text(
-                                    format!("{}{}", get_current_prefix(), get_action_menu_query(),)
-                                        .trim(),
-                                );
-                            } else if let Some(input) = &w.input {
-                                set_input_text(&input.text());
-                            }
-                        });
-
+                glib::idle_add_once(move || {
+                    let after = get_async_after();
+                    if is_history() {
                         set_async_after(None);
+                        return;
                     }
-                    Some(AfterAction::AsyncClearReload) => {
-                        reset_actions_menu();
 
-                        if !get_current_prefix().is_empty() {
-                            set_input_text(&get_current_prefix());
-                        } else {
-                            set_input_text("");
+                    match after {
+                        Some(AfterAction::AsyncReload) => {
+                            with_window(|w| {
+                                if is_actions_menu() {
+                                    reset_actions_menu();
+
+                                    set_input_text(
+                                        format!("{}{}", get_current_prefix(), get_action_menu_query(),)
+                                            .trim(),
+                                    );
+                                } else if let Some(input) = &w.input {
+                                    set_input_text(&input.text());
+                                }
+                            });
+                            set_async_after(None);
                         }
+                        Some(AfterAction::AsyncClearReload) => {
+                            reset_actions_menu();
 
-                        set_async_after(None);
+                            if !get_current_prefix().is_empty() {
+                                set_input_text(&get_current_prefix());
+                            } else {
+                                set_input_text("");
+                            }
+                            set_async_after(None);
+                        }
+                        _ => (),
                     }
-                    _ => (),
                 });
             }
             _ => {
@@ -442,6 +462,10 @@ fn listen_loop() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn handle_response(resp: QueryResponse, header_type: u8) {
+    if is_history() {
+        return;
+    }
+
     let function = match header_type {
         1 => update_existing_item,
         _ => add_new_item,
@@ -451,6 +475,10 @@ fn handle_response(resp: QueryResponse, header_type: u8) {
 }
 
 fn clear_items() {
+    if is_history() {
+        return;
+    }
+
     with_window(|w| w.items.remove_all());
     crate::preview::clear_all_caches();
 }
@@ -509,11 +537,53 @@ fn add_new_item(resp: QueryResponse) {
     });
 }
 
+pub fn search_providers(empty: bool) -> Vec<String> {
+    let explicit = get_provider();
+    if !explicit.is_empty() {
+        return vec![explicit];
+    }
+
+    let prefixed = get_prefix_provider();
+    if !prefixed.is_empty() {
+        return vec![prefixed];
+    }
+
+    let cfg = get_config();
+    let (default, when_empty) = cfg
+        .providers
+        .sets
+        .get(&get_current_set())
+        .map_or((&cfg.providers.default, &cfg.providers.empty), |set| {
+            (&set.default, &set.empty)
+        });
+    if empty {
+        when_empty.clone()
+    } else {
+        default.clone()
+    }
+}
+
+pub fn search_before_arguments<'a>(input: &'a str, prefix: &str, provider: &str) -> &'a str {
+    let cfg = get_config();
+    let query = input.strip_prefix(prefix).unwrap_or(input);
+    let global = query.find(&cfg.global_argument_delimiter);
+    let specific = cfg
+        .providers
+        .argument_delimiter
+        .get(provider)
+        .and_then(|delimiter| query.find(delimiter));
+    let search_end = global
+        .into_iter()
+        .chain(specific)
+        .min()
+        .unwrap_or(query.len());
+    &input[..input.len() - query.len() + search_end]
+}
+
 fn query(text: &str) {
     let mut query_text = text.to_string();
     let mut exact = false;
     let cfg = get_config();
-    let mut provider = get_provider();
     let providers = PROVIDERS.get().unwrap();
 
     if get_provider().is_empty()
@@ -521,13 +591,12 @@ fn query(text: &str) {
             text.starts_with(&prefix.prefix) && providers.contains_key(&prefix.provider)
         })
     {
-        provider = prefix.provider.clone();
         query_text = text
             .strip_prefix(&prefix.prefix)
             .unwrap_or(text)
             .to_string();
         set_current_prefix(prefix.prefix.clone());
-        set_prefix_provider(provider.clone());
+        set_prefix_provider(prefix.provider.clone());
     } else {
         set_prefix_provider(String::new());
     }
@@ -547,30 +616,7 @@ fn query(text: &str) {
     req.query = query_text;
     req.exactsearch = exact;
 
-    if !provider.is_empty() {
-        req.providers.push(provider.clone());
-    }
-
-    if req.providers.is_empty() {
-        if get_current_set().is_empty() {
-            if text.is_empty() {
-                req.providers = cfg.providers.empty.clone();
-            } else {
-                req.providers = cfg.providers.default.clone();
-            }
-        } else {
-            let set = cfg
-                .providers
-                .sets
-                .get(&get_current_set())
-                .expect("can't find specified set");
-            if text.is_empty() {
-                req.providers = set.empty.clone();
-            } else {
-                req.providers = set.default.clone();
-            }
-        }
-    }
+    req.providers = search_providers(text.is_empty());
 
     if req.providers.len() == 1 {
         if let Some(mr) = cfg
@@ -603,12 +649,16 @@ fn query(text: &str) {
 }
 
 fn handle_emergency() {
-    if let Some(e) = &get_config().emergencies
-        && !is_emergency()
-    {
-        set_is_emergency(true);
+    glib::idle_add_once(|| {
+        if is_history() {
+            return;
+        }
 
-        glib::idle_add_once(|| {
+        if let Some(e) = &get_config().emergencies
+            && !is_emergency()
+        {
+            set_is_emergency(true);
+
             with_window(|w| {
                 w.items.remove_all();
 
@@ -633,9 +683,7 @@ fn handle_emergency() {
 
                 set_keybind_hint();
             });
-        });
-    } else {
-        glib::idle_add_once(|| {
+        } else {
             with_window(|w| {
                 w.elephant_hint.set_visible(true);
                 w.scroll.set_visible(false);
@@ -646,8 +694,8 @@ fn handle_emergency() {
 
                 w.keybinds.set_visible(false);
             });
-        });
-    }
+        }
+    });
 }
 
 fn handle_disconnect() {
@@ -706,7 +754,12 @@ pub fn get_provider_state(provider: String) {
 }
 
 pub fn activate(item_option: Option<QueryResponse>, provider: &str, query: &str, action: &Action) {
+    if provider == "history" {
+        return;
+    }
+
     let cfg = get_config();
+    let raw_query = query;
 
     let mut query = query;
     if let Some(stripped) = query.strip_prefix(&cfg.exact_search_prefix) {
@@ -765,6 +818,21 @@ pub fn activate(item_option: Option<QueryResponse>, provider: &str, query: &str,
                 }
                 req.provider = item.item.provider.clone();
                 req.identifier = item.item.identifier.clone();
+
+                if !is_password_mode()
+                    && !is_dmenu()
+                    && !is_emergency()
+                    && !is_actions_menu()
+                    && !is_history()
+                {
+                    let prefix = if get_provider().is_empty() {
+                        get_current_prefix()
+                    } else {
+                        String::new()
+                    };
+                    let search = search_before_arguments(raw_query, &prefix, &req.provider);
+                    history::record_query(&req.provider, search, &prefix);
+                }
             }
         }
     } else if provider.starts_with("menus:") {
@@ -858,5 +926,28 @@ fn wait_for_file(path: &str) {
             handle_emergency();
             handled = true
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuzzy_filter_rescores_a_single_row_when_the_query_changes() {
+        let item = query_response::Item {
+            text: "firefox".to_string(),
+            ..Default::default()
+        };
+        let response = QueryResponse {
+            item: MessageField::some(item),
+            ..Default::default()
+        };
+        let mut items = [QueryResponseObject::new(response)];
+
+        score_fuzzy_items(&mut items, "ffx");
+        assert!(items[0].dmenu_score() > 0);
+        score_fuzzy_items(&mut items, "zzz");
+        assert_eq!(items[0].dmenu_score(), 0);
     }
 }

@@ -19,6 +19,7 @@ pub const ACTION_QUICK_ACTIVATE: &str = "%QUICK_ACTIVATE%";
 pub const ACTION_SELECT_PAGE_DOWN: &str = "%PAGE_DOWN%";
 pub const ACTION_SELECT_PAGE_UP: &str = "%PAGE_UP%";
 pub const ACTION_SHOW_ACTIONS: &str = "%SHOW_ACTIONS%";
+pub const ACTION_SHOW_HISTORY: &str = "%SHOW_HISTORY%";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub enum AfterAction {
@@ -193,6 +194,21 @@ pub fn setup_binds() {
                 bind: Some(b.clone()),
                 label: Some("actions".to_string()),
                 after: None,
+            },
+            "",
+        )
+        .unwrap();
+    });
+
+    config.keybinds.show_history.iter().for_each(|b| {
+        parse_bind(
+            &Action {
+                action: ACTION_SHOW_HISTORY.to_string(),
+                unset: None,
+                default: None,
+                bind: Some(b.clone()),
+                label: Some("history".to_string()),
+                after: Some(AfterAction::Nothing),
             },
             "",
         )
@@ -511,6 +527,26 @@ pub fn get_fallback_action(action: &str) -> Option<Action> {
         .flat_map(|action_vec| action_vec.iter())
         .find(|a| a.action == action)
         .cloned()
+}
+
+pub fn get_history_bind(
+    key: Key,
+    modifier: gdk::ModifierType,
+    has_selection: bool,
+) -> Option<Action> {
+    let binds = PROVIDER_BINDS.read().ok()?;
+    let actions = binds.get("history")?.get(&key.to_lower())?.get(&modifier)?;
+    let available: &[&str] = if has_selection {
+        &["delete", "clear", "select"]
+    } else {
+        &["clear"]
+    };
+    available.iter().find_map(|name| {
+        actions
+            .iter()
+            .find(|action| action.action == *name)
+            .cloned()
+    })
 }
 
 pub fn get_provider_bind(

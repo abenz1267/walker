@@ -1,6 +1,11 @@
-use config::{Config, ConfigError, File, FileFormat};
+use config::{Config, ConfigError, Environment, File, FileFormat};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 use crate::{keybinds::Action, state::set_error};
 
@@ -209,31 +214,55 @@ struct PartialNiri {
 
 impl Walker {
     pub fn new() -> Result<Self, ConfigError> {
+        let dirs = xdg::BaseDirectories::with_prefix("walker");
+        Self::from_sources(
+            dirs.find_config_file("config.toml").as_deref(),
+            dirs.find_config_file("conf.d").as_deref(),
+            Environment::with_prefix("WALKER").separator("_"),
+            |error| {
+                println!("{error}");
+                set_error(format!("Config: {error}"));
+            },
+        )
+    }
+
+    fn from_sources(
+        config_file: Option<&Path>,
+        fragment_dir: Option<&Path>,
+        environment: Environment,
+        mut report_error: impl FnMut(String),
+    ) -> Result<Self, ConfigError> {
         let default_config = Config::builder()
             .add_source(File::from_str(DEFAULT_CONFIG, FileFormat::Toml))
             .build()?;
 
         let mut config: Walker = default_config.try_deserialize()?;
 
-        if let Some(user_config_path) =
-            xdg::BaseDirectories::with_prefix("walker").find_config_file("config.toml")
-        {
+        if let Some(user_config_path) = config_file {
             let user_config = Config::builder()
                 .add_source(File::from(user_config_path))
                 .build()?;
 
             match user_config.try_deserialize() {
                 Ok(res) => config.merge(res),
-                Err(error) => {
-                    set_error(format!("Config: {error}"));
-                    println!("{error}");
+                Err(error) => report_error(error.to_string()),
+            }
+        }
+
+        if let Some(dir) = fragment_dir.filter(|path| path.is_dir()) {
+            for path in fragment_paths(dir, &mut report_error) {
+                let fragment = Config::builder()
+                    .add_source(File::from(path.as_path()).format(FileFormat::Toml))
+                    .build()
+                    .and_then(Config::try_deserialize::<PartialWalker>);
+                match fragment {
+                    Ok(partial) => config.merge(partial),
+                    Err(error) => report_error(format!("{}: {error}", path.display())),
                 }
             }
         }
 
-        let env_config = Config::builder()
-            .add_source(config::Environment::with_prefix("WALKER").separator("_"))
-            .build()?;
+        let env_config = Config::builder().add_source(environment).build()?;
 
         if let Ok(partial) = env_config.try_deserialize::<PartialWalker>() {
             config.merge(partial);
@@ -337,6 +366,33 @@ impl Walker {
             self.niri.merge(n);
         }
     }
+}
+
+fn fragment_paths(dir: &Path, report_error: &mut impl FnMut(String)) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            report_error(format!("{}: {error}", dir.display()));
+            return paths;
+        }
+    };
+    for entry in entries {
+        match entry {
+            Ok(entry) => {
+                let path = entry.path();
+                if !entry.file_name().as_encoded_bytes().starts_with(b".")
+                    && path.extension().is_some_and(|ext| ext == "toml")
+                    && path.is_file()
+                {
+                    paths.push(path);
+                }
+            }
+            Err(error) => report_error(format!("{}: {error}", dir.display())),
+        }
+    }
+    paths.sort_unstable_by(|a, b| a.file_name().cmp(&b.file_name()));
+    paths
 }
 
 impl Providers {

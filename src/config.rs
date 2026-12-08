@@ -648,3 +648,185 @@ pub fn load() -> Result<(), Box<dyn std::error::Error>> {
 pub fn get_config() -> &'static Walker {
     LOADED_CONFIG.get().expect("config not initialized")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    struct ConfigDir(PathBuf);
+
+    impl ConfigDir {
+        fn new() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("walker-{}", gtk4::glib::uuid_string_random()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn write(&self, name: &str, contents: &str) {
+            let path = self.0.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+
+        fn load_with(
+            &self,
+            vars: HashMap<String, String>,
+            report_error: impl FnMut(String),
+        ) -> Walker {
+            let main = self.0.join("config.toml");
+            Walker::from_sources(
+                main.exists().then_some(main.as_path()),
+                Some(&self.0.join("conf.d")),
+                Environment::with_prefix("WALKER")
+                    .separator("_")
+                    .source(Some(vars)),
+                report_error,
+            )
+            .unwrap()
+        }
+
+        fn load(&self) -> Walker {
+            self.load_with(HashMap::new(), |error| panic!("{error}"))
+        }
+    }
+
+    impl Drop for ConfigDir {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn loads_defaults_with_missing_empty_or_non_directory_fragment_path() {
+        let dir = ConfigDir::new();
+        assert_eq!(dir.load().theme, "default");
+
+        dir.write("conf.d", "ignored");
+        assert_eq!(dir.load().theme, "default");
+
+        fs::remove_file(dir.0.join("conf.d")).unwrap();
+        fs::create_dir(dir.0.join("conf.d")).unwrap();
+        assert_eq!(dir.load().theme, "default");
+    }
+
+    #[test]
+    fn loads_main_then_sorted_fragments_then_environment() {
+        let dir = ConfigDir::new();
+        dir.write("config.toml", "theme = 'main'\npage_jump_items = 1");
+        dir.write("conf.d/2-last.toml", "theme = 'last'");
+        dir.write(
+            "conf.d/10-first.toml",
+            "theme = 'first'\npage_jump_items = 2",
+        );
+
+        let config = dir.load();
+        assert_eq!(config.theme, "last");
+        assert_eq!(config.page_jump_items, 2);
+
+        let vars = HashMap::from([("WALKER_THEME".into(), "env".into())]);
+        let config = dir.load_with(vars, |error| panic!("{error}"));
+        assert_eq!(config.theme, "env");
+        assert_eq!(config.page_jump_items, 2);
+    }
+
+    #[test]
+    fn loads_visible_toml_files_and_symlinks_without_main_config() {
+        let dir = ConfigDir::new();
+        dir.write("conf.d/first.toml", "debug = true");
+        dir.write("target", "theme = 'linked'");
+        dir.write("conf.d/.#hidden.toml", "invalid TOML");
+        dir.write("conf.d/notes.txt", "invalid TOML");
+        dir.write("conf.d/subdir.toml/nested.toml", "invalid TOML");
+        let fragments = dir.0.join("conf.d");
+        symlink("../target", fragments.join("linked.toml")).unwrap();
+        symlink("subdir.toml", fragments.join("dir-link.toml")).unwrap();
+        symlink("missing", fragments.join("broken.toml")).unwrap();
+
+        let config = dir.load();
+        assert!(config.debug);
+        assert_eq!(config.theme, "linked");
+    }
+
+    #[test]
+    fn merges_named_entries_and_nested_settings_across_files() {
+        let dir = ConfigDir::new();
+        dir.write(
+            "config.toml",
+            r#"
+            columns.files = 2
+            placeholders.files = { input = "Files", list = "No files" }
+            providers.sets.work = { default = ["files"], empty = [] }
+            shell.exclusive_zone = 5
+            "#,
+        );
+        dir.write(
+            "conf.d/10-providers.toml",
+            r#"
+            columns.calc = 4
+            placeholders.calc = { input = "Calculate", list = "No results" }
+            providers.sets.math = { default = ["calc"], empty = [] }
+            providers.prefixes = [{ provider = "files", prefix = "?" }]
+            providers.max_results_provider.files = 8
+            providers.argument_delimiter.files = ":"
+            "#,
+        );
+        dir.write(
+            "conf.d/20-local.toml",
+            r#"
+            columns.calc = 6
+            shell.anchor_bottom = false
+            providers.actions.files = [{ action = "opendir", unset = true }]
+            providers.max_results_provider.calc = 1
+            providers.argument_delimiter.calc = "="
+            "#,
+        );
+
+        let config = dir.load();
+        let columns = config.columns.unwrap();
+        assert_eq!(columns["symbols"], 3);
+        assert_eq!(columns["files"], 2);
+        assert_eq!(columns["calc"], 6);
+        let placeholders = config.placeholders.unwrap();
+        assert!(placeholders.contains_key("default"));
+        assert_eq!(placeholders["files"].input, "Files");
+        assert_eq!(placeholders["calc"].input, "Calculate");
+        assert_eq!(config.shell.exclusive_zone, 5);
+        assert!(!config.shell.anchor_bottom);
+
+        let providers = config.providers;
+        assert_eq!(providers.sets["work"].default, ["files"]);
+        assert_eq!(providers.sets["math"].default, ["calc"]);
+        let mut prefixes = providers.prefixes.iter().filter(|p| p.provider == "files");
+        assert_eq!(prefixes.next().unwrap().prefix, "?");
+        assert!(prefixes.next().is_none());
+        assert_eq!(providers.max_results_provider["files"], 8);
+        assert_eq!(providers.max_results_provider["calc"], 1);
+        assert_eq!(providers.argument_delimiter["files"], ":");
+        assert_eq!(providers.argument_delimiter["calc"], "=");
+        let actions = &providers.actions["files"];
+        assert!(actions.iter().any(|a| a.action == "open"));
+        assert!(!actions.iter().any(|a| a.action == "opendir"));
+    }
+
+    #[test]
+    fn reports_each_invalid_fragment_and_applies_remaining_files() {
+        let dir = ConfigDir::new();
+        dir.write("conf.d/10-valid.toml", "theme = 'first'");
+        dir.write("conf.d/20-syntax.toml", "theme = [");
+        dir.write(
+            "conf.d/30-type.toml",
+            "theme = 'invalid'\npage_jump_items = []",
+        );
+        dir.write("conf.d/40-valid.toml", "debug = true");
+
+        let mut errors = Vec::new();
+        let config = dir.load_with(HashMap::new(), |error| errors.push(error));
+        assert_eq!(errors.len(), 2);
+        assert!(errors[0].contains("conf.d/20-syntax.toml"));
+        assert!(errors[1].contains("conf.d/30-type.toml"));
+        assert_eq!(config.theme, "first");
+        assert!(config.debug);
+    }
+}

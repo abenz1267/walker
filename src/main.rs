@@ -1,5 +1,6 @@
 mod config;
 mod data;
+mod history;
 mod keybinds;
 mod niri;
 mod preview;
@@ -106,6 +107,7 @@ fn init_ui(app: &Application, dmenu: bool, theme: &str) {
     }
 
     config::load().unwrap();
+    history::init_history();
 
     let mut theme = if theme.is_empty() {
         get_config().theme.as_str()

@@ -1732,6 +1732,16 @@ pub fn discard_history() {
     }
 }
 
+pub fn dismiss_history() -> bool {
+    if reset_history().is_some() {
+        with_window(|w| replace_input_text(w, ""));
+        set_query("");
+        true
+    } else {
+        false
+    }
+}
+
 fn run_history_search(text: &str, search: &str) {
     // The displayed input can include activation arguments. Issue the search once.
     with_window(|w| replace_input_text(w, text));

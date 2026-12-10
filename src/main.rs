@@ -24,7 +24,7 @@ use state::init_app_state;
 use which::which;
 
 use futures_channel::oneshot::{self, Sender};
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::io::{Read, Write};
 use std::ops::ControlFlow;
 use std::os::fd::AsRawFd;
@@ -52,30 +52,32 @@ use crate::protos::QueryResponseObject;
 use crate::protos::generated_proto::query::{QueryResponse, query_response};
 use crate::providers::setup_providers;
 use crate::state::{
-    get_last_query, get_parameter_height, get_parameter_max_height, get_parameter_max_width,
-    get_parameter_min_height, get_parameter_min_width, get_parameter_width, get_placeholder,
-    get_provider, get_theme, has_elephant, has_theme, is_connected, is_dmenu, is_dmenu_keep_open,
-    is_emergency, is_input_only, is_no_hints, is_no_search, is_param_close, is_password_mode,
-    is_service, is_stay_open_explicit_provider, is_visible, set_current_set, set_dmenu_current,
-    set_dmenu_exit_after, set_dmenu_keep_open, set_error, set_has_elephant, set_hide_qa, set_index,
-    set_initial_height, set_initial_max_height, set_initial_max_width, set_initial_min_height,
-    set_initial_min_width, set_initial_placeholder, set_initial_width, set_input_only,
-    set_is_auto_launched, set_is_dmenu, set_is_emergency, set_is_service,
-    set_is_stay_open_explicit_provider, set_is_visible, set_no_hints, set_no_search,
-    set_param_close, set_parameter_height, set_parameter_max_height, set_parameter_max_width,
-    set_parameter_min_height, set_parameter_min_width, set_parameter_width, set_password_mode,
-    set_placeholder, set_provider, set_select_single, set_theme,
+    get_current_set, get_last_query, get_parameter_height, get_parameter_max_height,
+    get_parameter_max_width, get_parameter_min_height, get_parameter_min_width,
+    get_parameter_width, get_placeholder, get_provider, get_theme, has_elephant, has_theme,
+    is_connected, is_dmenu, is_dmenu_keep_open, is_emergency, is_input_only, is_no_hints,
+    is_no_search, is_param_close, is_password_mode, is_service, is_stay_open_explicit_provider,
+    is_visible, set_current_set, set_dmenu_current, set_dmenu_exit_after, set_dmenu_keep_open,
+    set_error, set_has_elephant, set_hide_qa, set_index, set_initial_height,
+    set_initial_max_height, set_initial_max_width, set_initial_min_height, set_initial_min_width,
+    set_initial_placeholder, set_initial_width, set_input_only, set_is_auto_launched, set_is_dmenu,
+    set_is_emergency, set_is_service, set_is_stay_open_explicit_provider, set_is_visible,
+    set_no_hints, set_no_search, set_param_close, set_parameter_height, set_parameter_max_height,
+    set_parameter_max_width, set_parameter_min_height, set_parameter_min_width,
+    set_parameter_width, set_password_mode, set_placeholder, set_provider, set_select_single,
+    set_theme,
 };
 use crate::theme::{setup_css, setup_css_provider, setup_themes};
 use crate::ui::window::{
-    check_error, discard_history, handle_grid_setting, quit, set_input_text, set_keybind_hint, set_placeholder_text,
-    setup_window, with_window,
+    check_error, discard_history, dismiss_history, handle_grid_setting, quit, set_input_text,
+    set_keybind_hint, set_placeholder_text, setup_window, with_window,
 };
 
 static GLOBAL_DMENU_SENDER: RwLock<Option<Sender<String>>> = RwLock::new(None);
 
 thread_local! {
     static HOLD_GUARD: OnceCell<ApplicationHoldGuard> = const { OnceCell::new() };
+    static SKIP_NEXT_RESUME_LAST_QUERY: Cell<bool> = const { Cell::new(false) };
 }
 
 fn main() -> glib::ExitCode {
@@ -403,25 +405,82 @@ fn add_flags(app: &Application) {
     );
 }
 
+fn should_restore_history_input(
+    active_provider: &str,
+    requested_provider: Option<&str>,
+    active_set: &str,
+    requested_set: Option<&str>,
+    close: bool,
+    dmenu_or_password: bool,
+) -> bool {
+    if close {
+        return true;
+    }
+
+    if dmenu_or_password {
+        return false;
+    }
+
+    let switches_provider = match requested_provider {
+        Some(provider) => active_provider != provider,
+        None => !active_provider.is_empty(),
+    };
+
+    let switches_set = match requested_set {
+        Some(set) => active_set != set,
+        None => false,
+    };
+
+    !switches_provider && !switches_set
+}
+
+fn should_resume_last_query(
+    resume_last_query: bool,
+    is_dmenu: bool,
+    dismissed_history: bool,
+) -> bool {
+    resume_last_query && !is_dmenu && !dismissed_history
+}
+
 fn handle_command_line(app: &Application, cmd: &ApplicationCommandLine) -> glib::ExitCode {
     let options = cmd.options_dict();
-    discard_history();
+    let requested_provider = options
+        .lookup_value("provider", Some(VariantTy::STRING))
+        .and_then(|val| val.str().map(str::to_string));
+    let requested_set = options
+        .lookup_value("set", Some(VariantTy::STRING))
+        .and_then(|val| val.str().map(str::to_string));
+    let close = options.contains("close");
+    let dmenu_or_password = options.contains("dmenu") || options.contains("password");
+
+    let dismissed_history = if should_restore_history_input(
+        &get_provider(),
+        requested_provider.as_deref(),
+        &get_current_set(),
+        requested_set.as_deref(),
+        close,
+        dmenu_or_password,
+    ) {
+        discard_history();
+        false
+    } else {
+        dismiss_history()
+    };
+    SKIP_NEXT_RESUME_LAST_QUERY.with(|skip| skip.set(dismissed_history));
 
     set_is_auto_launched(false);
     set_is_stay_open_explicit_provider(false);
 
-    if let Some(val) = options.lookup_value("provider", Some(VariantTy::STRING)) {
-        let p = val.str().unwrap().to_string();
-
+    if let Some(p) = requested_provider {
         set_is_stay_open_explicit_provider(get_provider() != p);
 
-        set_provider(val.str().unwrap().to_string());
+        set_provider(p);
     } else {
         set_is_stay_open_explicit_provider(!get_provider().is_empty());
         set_provider("".to_string());
     }
 
-    set_param_close(options.contains("close"));
+    set_param_close(close);
     set_hide_qa(options.contains("hideqa"));
 
     if let Some(val) = options.lookup_value("theme", Some(VariantTy::STRING)) {
@@ -435,9 +494,8 @@ fn handle_command_line(app: &Application, cmd: &ApplicationCommandLine) -> glib:
         }
     }
 
-    if let Some(val) = options.lookup_value("set", Some(VariantTy::STRING)) {
-        let set = val.str().unwrap();
-        set_current_set(set.to_string());
+    if let Some(set) = requested_set {
+        set_current_set(set);
     }
 
     set_parameter_height(None);
@@ -627,6 +685,7 @@ fn handle_command_line(app: &Application, cmd: &ApplicationCommandLine) -> glib:
 }
 
 fn activate(app: &Application) {
+    let skip_resume_last_query = SKIP_NEXT_RESUME_LAST_QUERY.with(|skip| skip.replace(false));
     let cfg = get_config();
 
     apply_flag_logic();
@@ -660,7 +719,7 @@ fn activate(app: &Application) {
         setup_css(get_theme());
 
         if let Some(input) = &w.input {
-            if cfg.resume_last_query && !is_dmenu() {
+            if should_resume_last_query(cfg.resume_last_query, is_dmenu(), skip_resume_last_query) {
                 set_input_text(&get_last_query(&get_provider()));
             } else {
                 set_input_text("");
@@ -921,4 +980,131 @@ fn listen_activation_socket(app_clone: Application) {
         }
         glib::ControlFlow::Continue
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        SKIP_NEXT_RESUME_LAST_QUERY, should_restore_history_input, should_resume_last_query,
+    };
+
+    #[test]
+    fn should_restore_history_input_matches_session_switch_rules() {
+        // --close always restores pre-history input so quit() preserves last_query.
+        assert!(should_restore_history_input(
+            "files", None, "work", None, true, false
+        ));
+        assert!(should_restore_history_input(
+            "",
+            Some("calc"),
+            "",
+            None,
+            true,
+            false
+        ));
+        assert!(should_restore_history_input(
+            "", None, "", None, true, true
+        ));
+
+        // Same-session invocations (e.g. toggle-close) preserve pre-history input.
+        assert!(should_restore_history_input(
+            "", None, "", None, false, false
+        ));
+        assert!(should_restore_history_input(
+            "files",
+            Some("files"),
+            "",
+            None,
+            false,
+            false
+        ));
+        assert!(should_restore_history_input(
+            "",
+            None,
+            "work",
+            Some("work"),
+            false,
+            false
+        ));
+        assert!(should_restore_history_input(
+            "", None, "work", None, false, false
+        ));
+
+        // Switching providers clears instead of restoring prior query text.
+        assert!(!should_restore_history_input(
+            "",
+            Some("files"),
+            "",
+            None,
+            false,
+            false
+        ));
+        assert!(!should_restore_history_input(
+            "files",
+            Some("calc"),
+            "",
+            None,
+            false,
+            false
+        ));
+        assert!(!should_restore_history_input(
+            "files", None, "", None, false, false
+        ));
+
+        // Switching sets clears instead of restoring prior query text.
+        assert!(!should_restore_history_input(
+            "",
+            None,
+            "",
+            Some("work"),
+            false,
+            false
+        ));
+        assert!(!should_restore_history_input(
+            "",
+            None,
+            "personal",
+            Some("work"),
+            false,
+            false
+        ));
+
+        // Entering dmenu or password mode clears instead of restoring prior query text.
+        assert!(!should_restore_history_input(
+            "", None, "", None, false, true
+        ));
+        assert!(!should_restore_history_input(
+            "files",
+            Some("files"),
+            "",
+            None,
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn should_resume_last_query_skips_restoration_after_session_switch_history_dismissal() {
+        // Switching sets while history is open dismisses history without restoring
+        // prior text; activate() must also skip resume_last_query for this invocation
+        // so the previous set's saved query under the empty provider key is not reloaded.
+        let restore_history =
+            should_restore_history_input("", None, "set_a", Some("set_b"), false, false);
+        assert!(!restore_history);
+        let dismissed_history = true;
+        assert!(!should_resume_last_query(true, false, dismissed_history));
+
+        // Subsequent normal activations (or set switches when history was not open)
+        // keep resume_last_query behavior intact.
+        assert!(should_resume_last_query(true, false, false));
+        assert!(!should_resume_last_query(false, false, false));
+        assert!(!should_resume_last_query(true, true, false));
+
+        // The one-shot thread-local flag is consumed on activation and does not leak.
+        SKIP_NEXT_RESUME_LAST_QUERY.with(|skip| skip.set(true));
+        let first = SKIP_NEXT_RESUME_LAST_QUERY.with(|skip| skip.replace(false));
+        let second = SKIP_NEXT_RESUME_LAST_QUERY.with(|skip| skip.replace(false));
+        assert!(first);
+        assert!(!second);
+    }
 }

@@ -1125,32 +1125,36 @@ pub fn select_down() {
     });
 }
 
+fn next_selection_index(current: u32, n_items: u32, wrap: bool) -> Option<u32> {
+    if n_items == 0 {
+        return None;
+    }
+
+    if current == gtk4::INVALID_LIST_POSITION || current >= n_items {
+        return Some(0);
+    }
+
+    if current + 1 < n_items {
+        Some(current + 1)
+    } else if wrap {
+        Some(0)
+    } else {
+        None
+    }
+}
+
 pub fn select_next() {
     disable_mouse();
 
     with_window(|w| {
         let selection = &w.selection;
-        if !get_config().selection_wrap {
-            let current = selection.selected();
-            let n_items = selection.n_items();
-            if current + 1 < n_items {
-                selection.set_selected(current + 1);
-            }
-            return;
+        if let Some(next) = next_selection_index(
+            selection.selected(),
+            selection.n_items(),
+            get_config().selection_wrap,
+        ) {
+            selection.set_selected(next);
         }
-
-        let current = selection.selected();
-        let n_items = selection.n_items();
-        if n_items == 0 {
-            return;
-        }
-
-        let next = if current + 1 >= n_items {
-            0
-        } else {
-            current + 1
-        };
-        selection.set_selected(next);
     });
 }
 
@@ -2056,4 +2060,47 @@ pub fn set_placeholder_text(text: &str) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_selection_index;
+
+    #[test]
+    fn next_selection_index_handles_empty_invalid_and_wrap_cases() {
+        // Empty selection model must never overflow or select an item.
+        assert_eq!(
+            next_selection_index(gtk4::INVALID_LIST_POSITION, 0, false),
+            None
+        );
+        assert_eq!(
+            next_selection_index(gtk4::INVALID_LIST_POSITION, 0, true),
+            None
+        );
+        assert_eq!(next_selection_index(0, 0, false), None);
+        assert_eq!(next_selection_index(0, 0, true), None);
+
+        // Invalid or out-of-range position on a non-empty list starts at index 0.
+        assert_eq!(
+            next_selection_index(gtk4::INVALID_LIST_POSITION, 3, false),
+            Some(0)
+        );
+        assert_eq!(
+            next_selection_index(gtk4::INVALID_LIST_POSITION, 3, true),
+            Some(0)
+        );
+        assert_eq!(next_selection_index(3, 3, false), Some(0));
+        assert_eq!(next_selection_index(3, 3, true), Some(0));
+
+        // Non-wrapping navigation advances until the last item, then stops.
+        assert_eq!(next_selection_index(0, 3, false), Some(1));
+        assert_eq!(next_selection_index(1, 3, false), Some(2));
+        assert_eq!(next_selection_index(2, 3, false), None);
+        assert_eq!(next_selection_index(0, 1, false), None);
+
+        // Wrapping navigation advances and wraps from the last item back to 0.
+        assert_eq!(next_selection_index(0, 3, true), Some(1));
+        assert_eq!(next_selection_index(2, 3, true), Some(0));
+        assert_eq!(next_selection_index(0, 1, true), Some(0));
+    }
 }

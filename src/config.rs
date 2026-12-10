@@ -224,7 +224,7 @@ impl Walker {
             dirs.find_config_file("conf.d").as_deref(),
             Environment::with_prefix("WALKER").separator("_"),
             |error| {
-                println!("{error}");
+                eprintln!("{error}");
                 set_error(format!("Config: {error}"));
             },
         )

@@ -234,8 +234,23 @@ impl SearchHistory {
         );
         let tmp_path = path.with_file_name(tmp_name);
 
+        let mut open_options = fs::OpenOptions::new();
+        open_options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
         {
-            let mut file = fs::File::create(&tmp_path)?;
+            use std::os::unix::fs::OpenOptionsExt;
+            open_options.mode(0o600);
+        }
+
+        let mut file = open_options.open(&tmp_path)?;
+
+        let write_result: io::Result<()> = (|| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            }
+
             for entry in all_entries {
                 writeln!(
                     file,
@@ -246,9 +261,21 @@ impl SearchHistory {
                 )?;
             }
             file.flush()?;
+            Ok(())
+        })();
+
+        drop(file);
+
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
         }
 
-        fs::rename(&tmp_path, path)?;
+        if let Err(err) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+
         Ok(())
     }
 }
@@ -564,5 +591,51 @@ mod tests {
         assert!(missing
             .entries_for_providers(&["websearch".to_string()])
             .is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saves_history_with_0600_permissions_and_tightens_existing_temp_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new();
+        let path = dir.file(HISTORY_FILENAME);
+        let tmp_path = dir.file(&format!(".{HISTORY_FILENAME}.tmp.{}", std::process::id()));
+
+        let mut history = SearchHistory::new(Some(path.clone()));
+        history.record("websearch", "rust", 10);
+        history.save().unwrap();
+
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert!(!tmp_path.exists());
+
+        // Pre-existing world-readable temp file is tightened to 0600 on save.
+        fs::write(&tmp_path, "stale").unwrap();
+        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        history.record("websearch", "gtk4", 10);
+        history.save().unwrap();
+
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert!(!tmp_path.exists());
+    }
+
+    #[test]
+    fn cleans_up_temp_file_when_save_fails() {
+        let dir = TempDir::new();
+        let path = dir.file(HISTORY_FILENAME);
+        let tmp_path = dir.file(&format!(".{HISTORY_FILENAME}.tmp.{}", std::process::id()));
+
+        // Make the destination path a directory so writing the temp file succeeds
+        // but renaming over the target fails.
+        fs::create_dir(&path).unwrap();
+
+        let mut history = SearchHistory::new(Some(path));
+        history.record("websearch", "rust", 10);
+
+        assert!(history.save().is_err());
+        assert!(!tmp_path.exists());
     }
 }
